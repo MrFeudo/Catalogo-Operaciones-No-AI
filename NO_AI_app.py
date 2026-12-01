@@ -249,7 +249,7 @@ def check_password(txt_local):
         st.title(txt_local["pass_titulo"])
         password = st.text_input(txt_local["pass_input"], type="password", key="pass_input_unico")
         if st.button(txt_local["pass_boton"], key="pass_btn_unico"):
-            if password == "DealersOJ2026":
+            if password and password == st.secrets.get("app_password", ""):
                 st.session_state.authenticated = True
                 st.rerun()
             else:
@@ -258,14 +258,67 @@ def check_password(txt_local):
     return True
 
 
+# Solo los 13 modelos que se venden en España, por código de modelo.
+# Fuera: T26 y T1G de gasolina, T1EJ RHD y Tiggo 7 HEV, aunque el DMS les ponga
+# el mismo nombre comercial que a los modelos españoles.
+MODELOS_ESPANA = {
+    "T19C", "T19C HEV", "T19C EV",          # OMODA 5 / HEV / EV
+    "T1GC PHEV",                            # OMODA 7 PHEV
+    "T22 PHEV",                             # OMODA 9 PHEV
+    "T13J", "T13J HEV", "T13J BEV",         # JAECOO 5 / HEV / BEV
+    "T1EJ", "T1EJ HEV", "T1EJ PHEV",        # JAECOO 7 / HEV / PHEV
+    "T26 PHEV",                             # JAECOO 8 PHEV
+    "T1G PHEV",                             # LEPAS L8 PHEV
+}
+
+
+def org_del_modelo(codigo_modelo):
+    # LEPAS L8 se reclama en Spain Lepas; OMODA y JAECOO en Spain OJ.
+    return "Spain Lepas" if str(codigo_modelo).strip().upper() == "T1G PHEV" else "Spain OJ"
+
+
+def _clave(serie):
+    return serie.astype(str).str.strip().str.upper()
+
+
 @st.cache_data(ttl=600)
-def load_data_tiempos_v3():
-    df = pd.read_excel(
-        URL_GITHUB_EXCEL,
-        sheet_name="new_srv_workhours",
-        engine="pyxlsb"
-    )
+def load_data_tiempos_v4():
+    def leer(hoja):
+        return pd.read_excel(URL_GITHUB_EXCEL, sheet_name=hoja, engine="pyxlsb")
+
+    df = leer("new_srv_workhours")
+    alta = leer("Active Spare parts OJ Spain")
+    precios = leer("Parts price")
     df.columns = df.columns.astype(str).str.strip()
+    alta.columns = alta.columns.astype(str).str.strip()
+    precios.columns = precios.columns.astype(str).str.strip()
+
+    # La organización sale del modelo, no de un BUSCARV:
+    # el BUSCARV cogía el primer registro de la pieza, aunque estuviera inactivo.
+    df = df[df["new_productcode"].astype(str).str.strip().str.upper().isin(MODELOS_ESPANA)].copy()
+    df["Mercado / Organización"] = df["new_productcode"].map(org_del_modelo)
+    pieza = _clave(df["new_code"])
+    org = df["Mercado / Organización"]
+
+    # Pieza ACTIVA en la organización del modelo (se miran todos sus registros).
+    alta = alta[alta["statecodename"].astype(str).str.strip() == "Active"]
+    activas = set(zip(_clave(alta["new_name"]), alta["new_businessunit_idname"].astype(str).str.strip()))
+
+    # Precio ACTIVO y mayor que 0 en la organización del modelo.
+    precios = precios[
+        (precios["statecodename"].astype(str).str.strip() == "Active")
+        & (pd.to_numeric(precios["new_price"], errors="coerce") > 0)
+    ]
+    con_precio = set(zip(_clave(precios["new_partscode"]), precios["new_businessunit_idname"].astype(str).str.strip()))
+
+    claves = list(zip(pieza, org))
+    df["Pieza activa"] = ["Sí" if c in activas else "No" for c in claves]
+    precio_ok = [c in con_precio for c in claves]
+    tiempo = pd.to_numeric(df["new_standardhour"], errors="coerce").fillna(0)
+    df["Reclamable"] = [
+        "Sí" if (a == "Sí" and p and t > 0) else "No"
+        for a, p, t in zip(df["Pieza activa"], precio_ok, tiempo)
+    ]
 
     mapeo_columnas = {
         "new_productmodel_idname": "Modelo",
@@ -274,21 +327,9 @@ def load_data_tiempos_v3():
         "new_name": "Operación Técnica",
         "new_standardhour": "Tiempo Estándar (UT/Horas)",
         "new_remark": "Notas / Exclusiones",
-        "Organization": "Mercado / Organización",
         "statecodename": "Estado",
     }
-
-    cols_existentes = [
-        col for col in mapeo_columnas
-        if col in df.columns
-    ]
-
-    df_limpio = (
-        df[cols_existentes]
-        .copy()
-        .rename(columns=mapeo_columnas)
-    )
-
+    df_limpio = df.rename(columns=mapeo_columnas)
     df_limpio = (
         df_limpio
         .replace(to_replace=r"^0x.*$", value="", regex=True)
@@ -304,31 +345,21 @@ def load_data_tiempos_v3():
         "Tiempo Estándar (UT/Horas)",
         "Notas / Exclusiones",
         "Mercado / Organización",
+        "Reclamable",
         "Estado",
+        "Pieza activa",
     ]
-
-    columnas_presentes = [
-        col for col in columnas_finales
-        if col in df_limpio.columns
-    ]
-
+    columnas_presentes = [col for col in columnas_finales if col in df_limpio.columns]
     return df_limpio[columnas_presentes].reset_index(drop=True)
 
 
 def render_tiempos_taller(txt_local):
     try:
-        data = load_data_tiempos_v3()
+        data = load_data_tiempos_v4()
 
-        # Solo se muestran operaciones de los mercados válidos para esta app.
-        # Se excluyen registros sin organización y cualquier mercado distinto
-        # de Spain OJ / Spain Lepas.
-        if "Mercado / Organización" in data.columns:
-            data = data[
-                data["Mercado / Organización"]
-                .astype(str)
-                .str.strip()
-                .isin(["Spain OJ", "Spain Lepas"])
-            ].copy()
+        # Solo mercado español: modelos de España y piezas activas en su
+        # organización (Spain OJ para OMODA y JAECOO, Spain Lepas para LEPAS L8).
+        data = data[data["Pieza activa"] == "Sí"].drop(columns=["Pieza activa"]).copy()
 
         df_vines_db = load_data_vines()
         st.title(txt_local["taller_titulo"])
@@ -368,14 +399,9 @@ def render_tiempos_taller(txt_local):
         with col3:
             buscar_operacion = st.text_input(txt_local["f_operacion"], "").strip()
 
-        col_m, col_e = st.columns([2, 2])
-        with col_m:
-            if "Mercado / Organización" in data.columns:
-                mercados_disponibles = [txt_local["todos"]] + [str(m).strip() for m in data["Mercado / Organización"].unique() if str(m).strip() != ""]
-                indice_defecto = next((idx for idx, mercado in enumerate(mercados_disponibles) if "spain" in mercado.lower() or "oj spain" in mercado.lower()), 0)
-                mercado_seleccionado = st.selectbox(txt_local["f_mercado_taller"], mercados_disponibles, index=indice_defecto)
-            else:
-                mercado_seleccionado = txt_local["todos"]
+        # El mercado es siempre España: no hay selector de mercado.
+        mercado_seleccionado = txt_local["todos"]
+        col_e, _ = st.columns([2, 2])
         with col_e:
             if "Estado" in data.columns:
                 estados_disponibles = [txt_local["todos"]] + [str(e).strip() for e in data["Estado"].unique() if str(e).strip() != ""]
@@ -399,7 +425,8 @@ def render_tiempos_taller(txt_local):
         if buscar_operacion and "Operación Técnica" in df_filtrado.columns:
             df_filtrado = df_filtrado[df_filtrado["Operación Técnica"].astype(str).str.contains(buscar_operacion, case=False, na=False)]
 
-        st.markdown(txt_local["res_taller"].format(len(df_filtrado)))
+        n_operaciones = len(df_filtrado.drop_duplicates(subset=["Modelo", "Operación Técnica"])) if {"Modelo", "Operación Técnica"}.issubset(df_filtrado.columns) else len(df_filtrado)
+        st.markdown(txt_local["res_taller"].format(n_operaciones))
         if not df_filtrado.empty:
             st.dataframe(df_filtrado, use_container_width=True, hide_index=True)
         else:
