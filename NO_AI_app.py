@@ -249,7 +249,7 @@ def check_password(txt_local):
         st.title(txt_local["pass_titulo"])
         password = st.text_input(txt_local["pass_input"], type="password", key="pass_input_unico")
         if st.button(txt_local["pass_boton"], key="pass_btn_unico"):
-            if password and password == st.secrets.get("app_password", ""):
+            if password and password == "DealersOJ2026":
                 st.session_state.authenticated = True
                 st.rerun()
             else:
