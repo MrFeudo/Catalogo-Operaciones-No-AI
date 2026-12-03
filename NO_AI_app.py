@@ -258,7 +258,7 @@ def check_password(txt_local):
     return True
 
 
-# Solo los 13 modelos que se venden en España, por código de modelo.
+# Solo los 14 modelos que se venden en España, por código de modelo.
 # Fuera: T26 y T1G de gasolina, T1EJ RHD y Tiggo 7 HEV, aunque el DMS les ponga
 # el mismo nombre comercial que a los modelos españoles.
 MODELOS_ESPANA = {
@@ -269,12 +269,18 @@ MODELOS_ESPANA = {
     "T1EJ", "T1EJ HEV", "T1EJ PHEV",        # JAECOO 7 / HEV / PHEV
     "T26 PHEV",                             # JAECOO 8 PHEV
     "T1G PHEV",                             # LEPAS L8 PHEV
+    "T1Q PHEV",                             # LEPAS L6 PHEV
 }
+
+# Organizaciones de España: una pieza cuenta si está dada de alta en cualquiera
+# de las dos (muchas piezas de LEPAS son comunes con OMODA y JAECOO y solo
+# están dadas de alta en Spain OJ).
+ORGS_ESPANA = {"Spain OJ", "Spain Lepas"}
 
 
 def org_del_modelo(codigo_modelo):
-    # LEPAS L8 se reclama en Spain Lepas; OMODA y JAECOO en Spain OJ.
-    return "Spain Lepas" if str(codigo_modelo).strip().upper() == "T1G PHEV" else "Spain OJ"
+    # LEPAS (L8 y L6) se reclama en Spain Lepas; OMODA y JAECOO en Spain OJ.
+    return "Spain Lepas" if str(codigo_modelo).strip().upper() in ("T1G PHEV", "T1Q PHEV") else "Spain OJ"
 
 
 def _clave(serie):
@@ -298,26 +304,33 @@ def load_data_tiempos_v4():
     df = df[df["new_productcode"].astype(str).str.strip().str.upper().isin(MODELOS_ESPANA)].copy()
     df["Mercado / Organización"] = df["new_productcode"].map(org_del_modelo)
     pieza = _clave(df["new_code"])
-    org = df["Mercado / Organización"]
 
-    # Pieza ACTIVA en la organización del modelo (se miran todos sus registros).
-    alta = alta[alta["statecodename"].astype(str).str.strip() == "Active"]
-    activas = set(zip(_clave(alta["new_name"]), alta["new_businessunit_idname"].astype(str).str.strip()))
+    # Pieza ACTIVA (dada de alta) en Spain OJ o en Spain Lepas, sea cual sea el modelo.
+    alta = alta[
+        (alta["statecodename"].astype(str).str.strip() == "Active")
+        & (alta["new_businessunit_idname"].astype(str).str.strip().isin(ORGS_ESPANA))
+    ]
+    activas = set(_clave(alta["new_name"]))
 
-    # Precio ACTIVO y mayor que 0 en la organización del modelo.
+    # Precio ACTIVO y mayor que 0 en Spain OJ o Spain Lepas (Sales Guide Price domestic).
+    # El precio NO hace falta para reclamar: solo para pedir la pieza.
+    # Si no lo tiene, Recambios lo crea cuando el taller la pide por primera vez.
     precios = precios[
         (precios["statecodename"].astype(str).str.strip() == "Active")
         & (pd.to_numeric(precios["new_price"], errors="coerce") > 0)
+        & (precios["new_businessunit_idname"].astype(str).str.strip().isin(ORGS_ESPANA))
     ]
-    con_precio = set(zip(_clave(precios["new_partscode"]), precios["new_businessunit_idname"].astype(str).str.strip()))
+    if "new_pricetypename" in precios.columns:
+        precios = precios[precios["new_pricetypename"].astype(str).str.strip() == "Sales Guide Price(domestic)"]
+    con_precio = set(_clave(precios["new_partscode"]))
 
-    claves = list(zip(pieza, org))
-    df["Pieza activa"] = ["Sí" if c in activas else "No" for c in claves]
-    precio_ok = [c in con_precio for c in claves]
+    df["Pieza activa"] = ["Sí" if c in activas else "No" for c in pieza]
+    df["Precio en España"] = ["Sí" if c in con_precio else "Bajo pedido" for c in pieza]
     tiempo = pd.to_numeric(df["new_standardhour"], errors="coerce").fillna(0)
+    # Reclamable = pieza dada de alta en España y tiempo estándar mayor que 0.
     df["Reclamable"] = [
-        "Sí" if (a == "Sí" and p and t > 0) else "No"
-        for a, p, t in zip(df["Pieza activa"], precio_ok, tiempo)
+        "Sí" if (a == "Sí" and t > 0) else "No"
+        for a, t in zip(df["Pieza activa"], tiempo)
     ]
 
     mapeo_columnas = {
@@ -346,6 +359,7 @@ def load_data_tiempos_v4():
         "Notas / Exclusiones",
         "Mercado / Organización",
         "Reclamable",
+        "Precio en España",
         "Estado",
         "Pieza activa",
     ]
@@ -357,8 +371,8 @@ def render_tiempos_taller(txt_local):
     try:
         data = load_data_tiempos_v4()
 
-        # Solo mercado español: modelos de España y piezas activas en su
-        # organización (Spain OJ para OMODA y JAECOO, Spain Lepas para LEPAS L8).
+        # Solo mercado español: modelos de España y piezas dadas de alta
+        # en Spain OJ o en Spain Lepas.
         data = data[data["Pieza activa"] == "Sí"].drop(columns=["Pieza activa"]).copy()
 
         df_vines_db = load_data_vines()
