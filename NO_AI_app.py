@@ -338,6 +338,7 @@ def load_data_tiempos_v4():
         "new_product_idname": "Nombre de la Pieza",
         "new_code": "Código de Referencia",
         "new_name": "Operación Técnica",
+        "new_stationname": "Código de operación",
         "new_standardhour": "Tiempo Estándar (UT/Horas)",
         "new_remark": "Notas / Exclusiones",
         "statecodename": "Estado",
@@ -355,6 +356,7 @@ def load_data_tiempos_v4():
         "Nombre de la Pieza",
         "Código de Referencia",
         "Operación Técnica",
+        "Código de operación",
         "Tiempo Estándar (UT/Horas)",
         "Notas / Exclusiones",
         "Mercado / Organización",
@@ -437,9 +439,18 @@ def render_tiempos_taller(txt_local):
                 | df_filtrado["Código de Referencia"].astype(str).str.contains(buscar_pieza, case=False, na=False)
             ]
         if buscar_operacion and "Operación Técnica" in df_filtrado.columns:
-            df_filtrado = df_filtrado[df_filtrado["Operación Técnica"].astype(str).str.contains(buscar_operacion, case=False, na=False)]
+            coincide = df_filtrado["Operación Técnica"].astype(str).str.contains(buscar_operacion, case=False, na=False)
+            if "Código de operación" in df_filtrado.columns:
+                coincide = coincide | df_filtrado["Código de operación"].astype(str).str.contains(buscar_operacion, case=False, na=False, regex=False)
+            df_filtrado = df_filtrado[coincide]
 
-        n_operaciones = len(df_filtrado.drop_duplicates(subset=["Modelo", "Operación Técnica"])) if {"Modelo", "Operación Técnica"}.issubset(df_filtrado.columns) else len(df_filtrado)
+        # Una operación = un código de operación (Station No.) de un modelo.
+        if {"Modelo", "Código de operación"}.issubset(df_filtrado.columns):
+            n_operaciones = len(df_filtrado.drop_duplicates(subset=["Modelo", "Código de operación"]))
+        elif {"Modelo", "Operación Técnica"}.issubset(df_filtrado.columns):
+            n_operaciones = len(df_filtrado.drop_duplicates(subset=["Modelo", "Operación Técnica"]))
+        else:
+            n_operaciones = len(df_filtrado)
         st.markdown(txt_local["res_taller"].format(n_operaciones))
         if not df_filtrado.empty:
             st.dataframe(df_filtrado, use_container_width=True, hide_index=True)
